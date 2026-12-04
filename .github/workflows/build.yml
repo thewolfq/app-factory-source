@@ -1,0 +1,111 @@
+name: Build App Factory
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find and extract ZIP
+        run: |
+          set -e
+          
+          # البحث عن ZIP في أي مكان
+          ZIP=$(find . -maxdepth 1 -name "*.zip" | head -1)
+          if [ -z "$ZIP" ]; then
+            echo "❌ لم يتم العثور على ملف ZIP في جذر المستودع"
+            echo "الملفات الموجودة:"
+            ls -la
+            exit 1
+          fi
+          
+          echo "✅ تم العثور على: $ZIP"
+          
+          # استخراج الملف
+          mkdir -p work
+          unzip -q -o "$ZIP" -d work/
+          
+          # عرض محتوى work للتأكد
+          echo "محتوى work:"
+          find work -maxdepth 3 -type f | head -20
+
+      - name: Detect Gradle project
+        run: |
+          set -e
+          
+          # البحث عن settings.gradle
+          SETTINGS=$(find work -name "settings.gradle*" | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          
+          if [ -z "$SETTINGS" ]; then
+            echo "❌ لم يتم العثور على مشروع Gradle في ZIP"
+            echo "ملفات موجودة في work:"
+            find work -type f
+            exit 1
+          fi
+          
+          ROOT=$(dirname "$SETTINGS")
+          echo "ROOT=$ROOT" >> $GITHUB_ENV
+          echo "✅ جذر المشروع: $ROOT"
+          
+          # عرض محتوى الجذر
+          ls -la "$ROOT"
+          
+          # حذف local.properties إذا وجد
+          rm -f "$ROOT/local.properties"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Install Android SDK 36
+        run: |
+          set -e
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" >/dev/null
+          echo "✅ تم تثبيت Android SDK 36"
+
+      - name: Build Debug APK
+        run: |
+          set -e
+          cd "$ROOT"
+          export GRADLE_OPTS="-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g"
+          
+          echo "بدء البناء..."
+          gradle assembleDebug --no-daemon --stacktrace
+          
+          echo "✅ اكتمل البناء"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-factory-debug
+          path: ${{ env.ROOT }}/**/build/outputs/apk/debug/*.apk
+          retention-days: 7
+          compression-level: 0
+          
+      - name: Show build result
+        if: always()
+        run: |
+          echo "=== نتيجة البناء ==="
+          if [ -d "${{ env.ROOT }}/app/build/outputs/apk/debug" ]; then
+            echo "✅ تم إنشاء APK:"
+            ls -lh "${{ env.ROOT }}"/app/build/outputs/apk/debug/*.apk || echo "لم يتم العثور على APK"
+          else
+            echo "❌ فشل البناء"
+          fi
